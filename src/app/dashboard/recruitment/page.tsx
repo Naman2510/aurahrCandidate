@@ -26,6 +26,7 @@ type Candidate = {
   recruiterRating?: number;
   recruiterFeedback?: string;
   aiSummary?: string;
+  assessments?: any[];
 };
 
 const scoreBadge = (pct: number) =>
@@ -70,7 +71,19 @@ const OCR_STAGES = [
 const formatLPA = (v: number) => `${(v / 100000).toFixed(1)} LPA`;
 const formatINR = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(v);
 
+import { useAuth } from '@/context/AuthContext';
+import { useRouter } from 'next/navigation';
+
 export default function RecruitmentDashboard() {
+  const { user, loading } = useAuth();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!loading && !user) {
+      router.push('/login');
+    }
+  }, [user, loading, router]);
+
   const [activeTab, setActiveTab] = useState<Tab>('Pipeline');
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [analytics, setAnalytics] = useState<any>(null);
@@ -189,9 +202,17 @@ export default function RecruitmentDashboard() {
     setChatMessages(prev => [...prev, { role: 'user', content: msg }]);
     setIsAiThinking(true);
     try {
-      const res = await fetch('/api/ai-interview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: interviewCandidate.role, answer: msg }) });
+      const res = await fetch('/api/ai-interview', { 
+        method: 'POST', 
+        headers: { 'Content-Type': 'application/json' }, 
+        body: JSON.stringify({ 
+          candidateId: interviewCandidate.id,
+          role: interviewCandidate.role, 
+          answer: msg 
+        }) 
+      });
       const data = await res.json();
-      setChatMessages(prev => [...prev, { role: 'ai', content: data.nextQuestion, matrix: data.matrix }]);
+      setChatMessages(prev => [...prev, { role: 'ai', content: data.matrix.nextQuestion, matrix: data.matrix }]);
     } finally { setIsAiThinking(false); }
   };
 
@@ -263,16 +284,29 @@ export default function RecruitmentDashboard() {
   const handleSaveRating = async () => {
     if (!interviewCandidate) return;
     try {
+      // 1. Generate AI Finalization Report
+      const finalizeRes = await fetch('/api/ai-interview/finalize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ candidateId: interviewCandidate.id })
+      });
+      const finalizeData = await finalizeRes.json();
+
+      // 2. Save Recruiter Rating & Feedback
       await fetch(`/api/candidates/${interviewCandidate.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ recruiterRating: rating, recruiterFeedback: feedback, status: 'Screened' })
       });
-      alert('Rating saved successfully!');
+      
+      alert(finalizeData.success ? 'Interview finalized with AI Summary!' : 'Rating saved successfully!');
       setShowReport(false);
       setInterviewCandidate(null);
       await fetchCandidates();
-    } catch (e) { console.error(e); }
+    } catch (e) { 
+      console.error(e); 
+      alert('Error finalizing interview.');
+    }
   };
 
   const getFinalScore = (c: Candidate) => {
@@ -986,7 +1020,7 @@ export default function RecruitmentDashboard() {
                 <div className="flex space-x-3 pt-2">
                   <button onClick={() => { setSelectedCandidate(null); startInterview(selectedCandidate); }}
                     className="flex-1 bg-gold text-ink py-3 rounded-xl font-bold text-sm hover:bg-gold/90 flex items-center justify-center">
-                    <Brain className="w-4 h-4 mr-2" />Start AI Interview
+                    <Brain className="w-4 h-4 mr-2" />{selectedCandidate.aiInterviewScore ? 'Re-start AI Interview' : 'Start AI Interview'}
                   </button>
                   <button onClick={() => handleInvite(selectedCandidate as any)} disabled={!!isInviting}
                     className="flex-1 border border-white/10 py-3 rounded-xl font-bold text-sm text-white/50 hover:text-white hover:border-white/20 flex items-center justify-center disabled:opacity-50">
@@ -994,6 +1028,45 @@ export default function RecruitmentDashboard() {
                     Send AI Invite (SES)
                   </button>
                 </div>
+                
+                {/* AI Interview Logs & Summary Section */}
+                {(selectedCandidate.aiSummary || (selectedCandidate.assessments && selectedCandidate.assessments.length > 0)) && (
+                  <div className="pt-6 border-t border-white/10 space-y-6">
+                    {selectedCandidate.aiSummary && (
+                      <div className="bg-gold/5 border border-gold/10 rounded-2xl p-5">
+                        <div className="text-xs font-mono font-bold text-gold uppercase tracking-widest mb-3 flex items-center">
+                          <Sparkles className="w-4 h-4 mr-2" />
+                          Final AI Verdict
+                        </div>
+                        <p className="text-sm text-white/80 leading-relaxed italic">
+                          "{selectedCandidate.aiSummary}"
+                        </p>
+                      </div>
+                    )}
+                    
+                    {selectedCandidate.assessments && selectedCandidate.assessments.length > 0 && (
+                      <div>
+                        <div className="text-xs font-mono font-bold text-white/40 uppercase tracking-widest mb-4">
+                          Interview Intelligence Logs
+                        </div>
+                        <div className="space-y-3">
+                          {selectedCandidate.assessments.map((a: any, i: number) => (
+                            <div key={a.id} className="bg-white/5 rounded-xl p-4 border border-white/5">
+                              <div className="flex items-center justify-between mb-2">
+                                <span className="text-[10px] font-mono text-white/30">Question {i + 1}</span>
+                                <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${a.technicalScore >= 70 ? 'bg-sage/10 text-sage border-sage/20' : 'bg-gold/10 text-gold border-gold/20'}`}>
+                                  Score: {a.technicalScore}%
+                                </span>
+                              </div>
+                              <div className="text-xs text-white/80 font-medium mb-1">Q: {a.question}</div>
+                              <div className="text-xs text-white/40">A: {a.answer}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="w-64 bg-white/3 rounded-2xl border border-white/5 p-5 flex flex-col items-center flex-shrink-0">
                 <div className="text-xs font-mono text-white/40 uppercase tracking-wider mb-4 self-start">5-Axis Radar</div>
